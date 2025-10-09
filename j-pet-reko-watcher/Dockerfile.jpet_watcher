@@ -1,0 +1,23 @@
+FROM python:3.11-slim
+
+LABEL maintainer="mswiatek12"
+LABEL description="J-PET reconstruction watcher using external framework container"
+
+# dependencies
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# copy watcher script
+COPY jpet_reko_watcher.py .
+
+# environment variables
+ENV RAW_DATA_DIR=/opt/j-pet-files/data
+ENV CONFIG_DIR=/opt/j-pet-files/config
+ENV OUTPUT_DIR=/opt/j-pet-files/output
+ENV MODULAR_DETECTOR_EXECUTABLE=/opt/examples-build/ModularDetectorAnalysis/ModularDetectorAnalysis.x
+
+# create mount point for shared files
+VOLUME ["/opt/j-pet-files"]
+
+CMD ["python", "jpet_reko_watcher.py"]
