@@ -5,6 +5,8 @@ services:
     image: jpet-framework:latest
     container_name: jpet-framework
     tty: true
+    volumes:
+      - ./shared-data:/opt/j-pet-files
 
   watcher:
     build:
@@ -17,9 +19,11 @@ services:
       - RAW_DATA_DIR=/opt/j-pet-files/data
       - CONFIG_DIR=/opt/j-pet-files/config
       - OUTPUT_DIR=/opt/j-pet-files/output
-      # path to executable inside framework image
       - MODULAR_DETECTOR_EXECUTABLE=/opt/examples-build/ModularDetectorAnalysis/ModularDetectorAnalysis.x
+      # name of the container where the executable runs
+      - MODULAR_DETECTOR_CONTAINER=jpet-framework
     volumes:
-      # mounting local data/config/output into watcher
+      # watcher can talk to Docker and exec into framework
+      - /var/run/docker.sock:/var/run/docker.sock
       - ./shared-data:/opt/j-pet-files
     tty: true

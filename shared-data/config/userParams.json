@@ -9,6 +9,6 @@
   "SignalTransformer_MergeSignalsTime_double": 1500.0,
   "HitFinder_ABTimeDiff_double": 3500.0,
 
-  "Unpacker_TDCnonlinearityCalib_std::string": "ftab_calib_params_ns_tdc_02092021.root",
-  "ConstantsFile_std::string": "j-pet-files/2025.01.calib_tw4.json"
+  "Unpacker_TDCnonlinearityCalib_std::string": "/opt/j-pet-files/config/ftab_calib_params_ns_tdc_02092021.root",
+  "ConstantsFile_std::string": "/opt/j-pet-files/config/2025.01.calib_tw4.json"
 }

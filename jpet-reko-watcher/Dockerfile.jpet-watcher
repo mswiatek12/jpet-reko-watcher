@@ -8,6 +8,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+RUN apt-get update && \
+    apt-get install -y docker-cli && \
+    rm -rf /var/lib/apt/lists/*
+
 # copy watcher script
 COPY jpet_reko_watcher.py .
 

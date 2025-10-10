@@ -41,6 +41,7 @@ class Config:
         self.watch_dir = Path(os.getenv('RAW_DATA_DIR', '/opt/j-pet-files/data')).expanduser()
         self.config_dir = Path(os.getenv('SETUP_DIR', '/opt/j-pet-files/config')).expanduser()
         self.output_dir = Path(os.getenv('OUTPUT_DIR', '/opt/j-pet-files/output')).expanduser()
+        self.framework_container = os.getenv('MODULAR_DETECTOR_CONTAINER', 'framework')
 
         self.max_concurrent_jobs = int(os.getenv('MAX_CONCURRENT_JOBS', '4'))
         self.stability_check_interval = int(os.getenv('STABILITY_CHECK_INTERVAL', '5'))
@@ -104,6 +105,7 @@ class FileProcessor:
             return False
         
         cmd = [
+            "docker", "exec", self.config.framework_container,
             self.config.executable_path,
             "-t", "hld",
             "-k", "mod",
@@ -111,46 +113,35 @@ class FileProcessor:
             "-i", "38",
             "-l", str(setup_file),
             "-u", str(user_params_file),
+            "-o", str(output_path.parent),
             "-r", "0", "200"
         ]
-        
-        # check if executable exists
-        executable_path = Path(self.config.executable_path)
-        if not executable_path.exists():
-            logger.error(f"Executable not found: {executable_path}")
-            logger.error("Please set the correct path in MODULAR_DETECTOR_EXECUTABLE environment variable")
-            logger.error("Example: export MODULAR_DETECTOR_EXECUTABLE=/path/to/ModularDetectorAnalysis.x")
-            return False
-        
+
+        logger.info(f"Running reconstruction inside container '{self.config.framework_container}'")
+        logger.info(f"Command: {' '.join(cmd)}")
+
         try:
-            logger.info(f"Running reconstruction: {hld_path.name} [0-1000]")
-            logger.info(f"Command: {' '.join(cmd)}")
-            logger.info(f"Working directory: {self.config.watch_dir}")
             result = subprocess.run(
-                cmd, 
+                cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                cwd=self.config.watch_dir,
-                timeout=3600  # 1 hour timeout
+                timeout=3600
             )
-            
+
             if result.returncode == 0:
                 logger.info(f"Reconstruction completed successfully: {output_path.name}")
-                logger.info(f"Analyzed file created: {output_path}")
                 return True
             else:
                 logger.error(f"Reconstruction failed with return code {result.returncode}: {output_path.name}")
-                if result.returncode == 127:
-                    logger.error("Command not found. Please check the executable path.")
                 return False
-                
+
         except subprocess.TimeoutExpired:
             logger.error(f"Reconstruction timed out: {output_path.name}")
             return False
         except Exception as e:
             logger.error(f"Error during reconstruction: {e}")
             return False
-    
+
     def process_file_once(self, hld_path: Path):
         """Process a single HLD file with range 0-1000 only."""
         base_name = hld_path.stem
@@ -177,20 +168,31 @@ class FileProcessor:
         logger.info(f"Output will be saved to: {output_file}")
         
         if self.run_reconstruction(hld_path, 0, 1000, output_file):
-            # verify the output file was actually created and is valid
-            if output_file.exists() and output_file.stat().st_size >= self.config.min_output_size:
+            # After reconstruction, look for any .root file with the same prefix
+            prefix = hld_path.stem.split('.')[0]  # everything before first dot
+            matching_files = list(output_file.parent.glob(f"{prefix}*.root"))
+
+            if not matching_files:
+                logger.error(f"No output .root files found for {hld_path.name} in {output_file.parent}")
+                self.stats['errors'] += 1
+                return False
+
+            # pick the largest valid output file
+            valid_file = max(matching_files, key=lambda f: f.stat().st_size)
+            if valid_file.stat().st_size >= self.config.min_output_size:
                 self.stats['files_successful'] += 1
                 self.processed_files.add(hld_path)
-                logger.info(f"Successfully processed {hld_path.name} -> {output_file.name}")
+                logger.info(f"Successfully processed {hld_path.name} -> {valid_file.name}")
                 return True
             else:
-                logger.error(f"Reconstruction completed but output file is missing or too small: {output_file.name}")
+                logger.error(f"Output file {valid_file.name} is too small ({valid_file.stat().st_size} bytes)")
                 self.stats['errors'] += 1
                 return False
         else:
             self.stats['errors'] += 1
             logger.error(f"Failed to process {hld_path.name}")
             return False
+
     
     def process_file(self, hld_path: Path):
         """Process a single HLD file."""
