@@ -1,48 +1,52 @@
-# 🧩 Base: official ROOT image for Ubuntu 22.04
-FROM rootproject/root:6.32.00-ubuntu22.04
+FROM docker.io/rootproject/root:6.32.02-ubuntu24.04
 
-LABEL description="Docker image with ROOT 6.32 + J-PET Framework modular5 + examples"
+# ARGs for repositories and branches
+ARG JPET_FRAMEWORK_BRANCH=develop
+ARG JPET_FRAMEWORK_REPO=git@github.com:JPETTomography/j-pet-framework.git
+ARG JPET_FRAMEWORK_EXAMPLES_BRANCH=develop
+ARG JPET_FRAMEWORK_EXAMPLES_REPO=git@github.com:JPETTomography/j-pet-framework-examples.git
 
-# dependencies
+# ARGs for build paths
+ARG FRAMEWORK_INSTALL_DIR=/opt/framework-install
+ARG EXAMPLES_BUILD_DIR=/opt/examples-build
+ARG FRAMEWORK_BUILD_DIR=/opt/framework-build
+
 RUN apt-get update && apt-get install -y \
-    git cmake g++ make libboost-all-dev \
-    python3 python3-pip wget curl \
-    nlohmann-json3-dev \
+    libboost-all-dev \
+    doxygen \
     && rm -rf /var/lib/apt/lists/*
 
-# clone J-PET Framework + Unpacker
-WORKDIR /opt
-RUN git clone -b modular5 https://github.com/JPETTomography/j-pet-framework.git && \
-    cd j-pet-framework && \
-    git clone https://github.com/JPETTomography/j-pet-unpacker.git
+# ----------------------------------------
+# Clone all repositories and checkout branches
+# ----------------------------------------
+RUN cd /opt && \
+    git clone --recursive --single-branch --branch $JPET_FRAMEWORK_BRANCH $JPET_FRAMEWORK_REPO && \
+    git clone --recursive --single-branch --branch $JPET_FRAMEWORK_EXAMPLES_BRANCH $JPET_FRAMEWORK_EXAMPLES_REPO && \
+    rm -rf /root/.ssh
 
-# set environment variables for include/library paths
-ENV CPLUS_INCLUDE_PATH=/opt/j-pet-framework/j-pet-unpacker:$CPLUS_INCLUDE_PATH
-ENV LD_LIBRARY_PATH=/opt/j-pet-framework/j-pet-unpacker:$LD_LIBRARY_PATH
-ENV PATH=/opt/j-pet-framework/j-pet-unpacker:$PATH
+# ----------------------------------------
+# Build J-PET-Framework
+# ----------------------------------------
+RUN /bin/bash -c "mkdir -p ${FRAMEWORK_BUILD_DIR} && \
+    mkdir -p ${FRAMEWORK_INSTALL_DIR} && \
+    cd ${FRAMEWORK_BUILD_DIR} && \
+    cmake -DCMAKE_INSTALL_PREFIX=${FRAMEWORK_INSTALL_DIR} ../j-pet-framework/ && make -j2 && make install && \
+    source ${FRAMEWORK_INSTALL_DIR}/bin/thisframework.sh"
 
-# build J-PET Framework
-RUN cd /opt/j-pet-framework && mkdir build && cd build && \
-    cmake -DCMAKE_INSTALL_PREFIX=/opt/framework-install .. && \
-    make -j$(nproc) && make install
-
-# set environment variables for framework
+#env vars for framework
 ENV FRAMEWORK_DIR=/opt/framework-install
 ENV PATH=$FRAMEWORK_DIR/bin:$PATH
 ENV LD_LIBRARY_PATH=$FRAMEWORK_DIR/lib:$LD_LIBRARY_PATH
 
-# clone and build examples
-WORKDIR /opt
-RUN git clone --recursive -b modular5 https://github.com/JPETTomography/j-pet-framework-examples.git && \
-    mkdir -p examples-build && cd examples-build && \
-    cmake -DJPetFramework_DIR=$FRAMEWORK_DIR ../j-pet-framework-examples && \
-    make -j$(nproc)
+# ----------------------------------------
+# Build J-PET-Framework Examples
+# ----------------------------------------
+RUN /bin/bash -c "source /opt/framework-install/bin/thisframework.sh && \
+    mkdir -p /opt/examples-build && cd /opt/examples-build && \
+    cmake /opt/j-pet-framework-examples/ && make -j2"
 
-# add ModularDetectorAnalysis.x to PATH
 ENV PATH=/opt/examples-build/ModularDetectorAnalysis:$PATH
 
-# default working directory
 WORKDIR /opt
 
-# default command
 CMD ["/bin/bash"]

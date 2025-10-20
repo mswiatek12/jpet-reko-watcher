@@ -2,14 +2,20 @@ version: "3.8"
 
 services:
   framework:
-    image: jpet-framework:latest
+    build:
+      context: ./j-pet-framework
+      dockerfile: Dockerfile.framework
     container_name: jpet-framework
     tty: true
+    volumes:
+      - ./shared-data/config:/opt/j-pet-files/config
+      - ./shared-data/data:/opt/j-pet-files/data
+      - ./shared-data/output:/opt/j-pet-files/output
 
   watcher:
     build:
       context: ./jpet-reko-watcher
-      dockerfile: Dockerfile.jpet-watcher
+      dockerfile: Dockerfile.jpet_watcher
     container_name: jpet-watcher
     depends_on:
       - framework
@@ -17,9 +23,10 @@ services:
       - RAW_DATA_DIR=/opt/j-pet-files/data
       - CONFIG_DIR=/opt/j-pet-files/config
       - OUTPUT_DIR=/opt/j-pet-files/output
-      # path to executable inside framework image
       - MODULAR_DETECTOR_EXECUTABLE=/opt/examples-build/ModularDetectorAnalysis/ModularDetectorAnalysis.x
     volumes:
-      # mounting local data/config/output into watcher
-      - ./shared-data:/opt/j-pet-files
+      - ./shared-data/config:/opt/j-pet-files/config
+      - ./shared-data/data:/opt/j-pet-files/data
+      - ./shared-data/output:/opt/j-pet-files/output
     tty: true
+ 

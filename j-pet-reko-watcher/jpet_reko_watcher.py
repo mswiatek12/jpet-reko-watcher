@@ -2,41 +2,21 @@ import os
 import time
 import subprocess
 import threading
-import logging
 from pathlib import Path
 from collections import defaultdict
 from dotenv import load_dotenv
-from typing import Optional
+from loguru import logger
 
-# load environment variables
 load_dotenv()
 
-# configure logging
-def setup_logging():
-    """Setup logging configuration with both file and console handlers."""
-    log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    
-    # create logs directory if it doesn't exist
-    log_dir = Path("logs")
-    log_dir.mkdir(exist_ok=True)
-    
-    # configure logging
-    logging.basicConfig(
-        level=logging.INFO,
-        format=log_format,
-        handlers=[
-            logging.FileHandler(log_dir / "jpet_watcher.log"),
-            logging.StreamHandler()
-        ]
-    )
-    
-    return logging.getLogger(__name__)
-
-logger = setup_logging()
+logger.remove()
+logger.add(
+    lambda msg: print(msg, end=""),
+    format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
+    level="INFO"
+)
 
 class Config:
-    """Configuration class to manage all settings from environment variables."""
-
     def __init__(self):
         self.watch_dir = Path(os.getenv('RAW_DATA_DIR', '/opt/j-pet-files/data')).expanduser()
         self.config_dir = Path(os.getenv('SETUP_DIR', '/opt/j-pet-files/config')).expanduser()
@@ -47,9 +27,9 @@ class Config:
         self.watch_interval = int(os.getenv('WATCH_INTERVAL', '10'))
         self.min_output_size = int(os.getenv('MIN_OUTPUT_SIZE', '1'))
         self.executable_path = os.getenv('MODULAR_DETECTOR_EXECUTABLE', './ModularDetectorAnalysis.x')
+        self.timeslot = int(os.getenv('TIMESLOT', '1000'))
 
     def validate(self):
-        """Validate configuration paths."""
         for path, desc in [(self.watch_dir, "Watch directory"),
                            (self.config_dir, "Config directory"),
                            (self.output_dir, "Output directory")]:
@@ -65,12 +45,10 @@ class Config:
 
 
 class FileProcessor:
-    """Handles file processing and reconstruction tasks."""
-    
     def __init__(self, config: Config):
         self.config = config
         self.processing_files = set()
-        self.processed_files = set()  # track successfully processed files
+        self.processed_files = set()
         self.lock = threading.Lock()
         self.stats = {
             'files_processed': 0,
@@ -79,7 +57,6 @@ class FileProcessor:
         }
     
     def is_file_stable(self, filepath: Path) -> bool:
-        """Check if a file has stopped growing (is stable)."""
         try:
             size1 = filepath.stat().st_size
             time.sleep(self.config.stability_check_interval)
@@ -89,11 +66,10 @@ class FileProcessor:
             logger.error(f"Error checking file stability for {filepath}: {e}")
             return False
     
-    def run_reconstruction(self, hld_path: Path, start_time: int, end_time: int, output_path: Path) -> bool:
-        # check required files
+    def is_ready(self) -> bool:
         setup_file = self.config.config_dir / "modular_setup_clinical_fixed_ds.json"
         user_params_file = self.config.config_dir / "userParams.json"
-
+        executable_path = Path(self.config.executable_path)
         
         if not setup_file.exists():
             logger.error(f"Required setup file not found: {setup_file}")
@@ -103,6 +79,21 @@ class FileProcessor:
             logger.error(f"Required user params file not found: {user_params_file}")
             return False
         
+        if not executable_path.exists():
+            logger.error(f"Executable not found: {executable_path}")
+            logger.error("Please set the correct path to the executable")
+            logger.error("Example: export MODULAR_DETECTOR_EXECUTABLE=/path/to/ModularDetectorAnalysis.x")
+            return False
+        
+        return True
+    
+    def run_reconstruction(self, hld_path: Path, output_path: Path) -> bool:
+        if not self.is_ready():
+            return False
+        
+        setup_file = self.config.config_dir / "modular_setup_clinical_fixed_ds.json"
+        user_params_file = self.config.config_dir / "userParams.json"
+        
         cmd = [
             self.config.executable_path,
             "-t", "hld",
@@ -111,35 +102,36 @@ class FileProcessor:
             "-i", "38",
             "-l", str(setup_file),
             "-u", str(user_params_file),
-            "-r", "0", "200"
+            "-r", "0", str(self.config.timeslot),
+            "-d", str(output_path.parent)
         ]
         
-        # check if executable exists
-        executable_path = Path(self.config.executable_path)
-        if not executable_path.exists():
-            logger.error(f"Executable not found: {executable_path}")
-            logger.error("Please set the correct path in MODULAR_DETECTOR_EXECUTABLE environment variable")
-            logger.error("Example: export MODULAR_DETECTOR_EXECUTABLE=/path/to/ModularDetectorAnalysis.x")
-            return False
-        
         try:
-            logger.info(f"Running reconstruction: {hld_path.name} [0-1000]")
+            logger.info(f"Running reconstruction: {hld_path.name} [0-{self.config.timeslot}]")
             logger.info(f"Command: {' '.join(cmd)}")
             logger.info(f"Working directory: {self.config.watch_dir}")
+            
             result = subprocess.run(
                 cmd, 
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
                 cwd=self.config.watch_dir,
-                timeout=3600  # 1 hour timeout
+                timeout=3600
             )
             
             if result.returncode == 0:
                 logger.info(f"Reconstruction completed successfully: {output_path.name}")
-                logger.info(f"Analyzed file created: {output_path}")
+                logger.info(f"Output file created: {output_path}")
+                if result.stdout.strip():
+                    logger.debug(f"Process output: {result.stdout.strip()}")
                 return True
             else:
                 logger.error(f"Reconstruction failed with return code {result.returncode}: {output_path.name}")
+                if result.stderr.strip():
+                    logger.error(f"Process error output: {result.stderr.strip()}")
+                if result.stdout.strip():
+                    logger.error(f"Process output: {result.stdout.strip()}")
                 if result.returncode == 127:
                     logger.error("Command not found. Please check the executable path.")
                 return False
@@ -152,48 +144,23 @@ class FileProcessor:
             return False
     
     def process_file_once(self, hld_path: Path):
-        """Process a single HLD file with range 0-1000 only."""
-        base_name = hld_path.stem
-        # create output subdirectory matching input's parent folder name
-        relative_subdir = hld_path.parent.name
-        output_subdir = self.config.output_dir / relative_subdir
-        output_subdir.mkdir(parents=True, exist_ok=True)
-
-        output_file = output_subdir / f"{base_name}_0_1000.root"
-
+        output_file = self.get_expected_output_path(hld_path)
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         
-        # check if already processed
-        if hld_path in self.processed_files:
-            logger.info(f"File already processed: {hld_path.name}")
-            return True
-        
-        # check if output already exists and is valid
-        if output_file.exists() and output_file.stat().st_size >= self.config.min_output_size:
-            logger.info(f"Output file already exists and is valid: {output_file.name}")
-            self.processed_files.add(hld_path)
-            return True
-        
-        logger.info(f"Processing file: {hld_path.name} with range 0-1000")
+        logger.info(f"Processing file: {hld_path.name} with range 0-{self.config.timeslot}")
         logger.info(f"Output will be saved to: {output_file}")
         
-        if self.run_reconstruction(hld_path, 0, 1000, output_file):
-            # verify the output file was actually created and is valid
-            if output_file.exists() and output_file.stat().st_size >= self.config.min_output_size:
-                self.stats['files_successful'] += 1
-                self.processed_files.add(hld_path)
-                logger.info(f"Successfully processed {hld_path.name} -> {output_file.name}")
-                return True
-            else:
-                logger.error(f"Reconstruction completed but output file is missing or too small: {output_file.name}")
-                self.stats['errors'] += 1
-                return False
+        if self.run_reconstruction(hld_path, self.config.timeslot, output_file):
+            self.stats['files_successful'] += 1
+            self.processed_files.add(hld_path)
+            logger.info(f"Successfully processed {hld_path.name} -> {output_file.name}")
+            return True
         else:
             self.stats['errors'] += 1
             logger.error(f"Failed to process {hld_path.name}")
             return False
     
     def process_file(self, hld_path: Path):
-        """Process a single HLD file."""
         with self.lock:
             self.processing_files.add(hld_path)
         
@@ -213,7 +180,6 @@ class FileProcessor:
                 self.processing_files.remove(hld_path)
     
     def get_stats(self) -> dict:
-        """Get current processing statistics."""
         with self.lock:
             return {
                 'files_processed': self.stats['files_processed'],
@@ -222,50 +188,62 @@ class FileProcessor:
                 'currently_processing': len(self.processing_files)
             }
 
-class FileWatcher:
-    """Main file watcher class."""
-    
+    def get_expected_output_path(self, hld_path: Path) -> Path:
+        base_name = hld_path.stem
+        relative_subdir = hld_path.parent.name
+        output_subdir = self.config.output_dir / relative_subdir
+        return output_subdir / f"{base_name}_0_{self.config.timeslot}.root"
+
+    def has_reconstruction_output(self, hld_path: Path) -> bool:
+        output_file = self.get_expected_output_path(hld_path)
+        try:
+            return output_file.exists() and output_file.stat().st_size >= self.config.min_output_size
+        except OSError:
+            return False
+
+class FileWatcher:    
     def __init__(self, config: Config):
         self.config = config
         self.processor = FileProcessor(config)
         self.running = False
     
     def watch_folder(self):
-        """Main watching loop."""
         logger.info(f"Starting file watcher on {self.config.watch_dir}")
         self.running = True
         
         while self.running:
             try:
-                # find all HLD files inside subdirectories starting with "DJ"
                 hld_files = [f for f in self.config.watch_dir.rglob("*.hld") if "DJ_" in f.parent.name]
                 for hld_file in hld_files:
                     if not self.running:
                         break
                     
-                    # skip if already being processed
                     if hld_file in self.processor.processing_files:
                         continue
                     
-                    # skip if already processed
                     if hld_file in self.processor.processed_files:
                         continue
+
+                    if self.processor.has_reconstruction_output(hld_file):
+                        self.processor.processed_files.add(hld_file)
+                        logger.info(f"Skipping {hld_file.name}: reconstruction output already exists")
+                        continue
                     
-                    # check if file is stable
-                    if self.processor.is_file_stable(hld_file):
-                        with self.processor.lock:
-                            if len(self.processor.processing_files) >= self.config.max_concurrent_jobs:
-                                logger.debug("Maximum concurrent jobs reached, skipping...")
-                                continue
-                        
-                        logger.info(f"Detected file: {hld_file.name}. Starting processing...")
-                        threading.Thread(
-                            target=self.processor.process_file, 
-                            args=(hld_file,),
-                            daemon=True
-                        ).start()
+                    if not self.processor.is_file_stable(hld_file):
+                        continue
+                    
+                    with self.processor.lock:
+                        if len(self.processor.processing_files) >= self.config.max_concurrent_jobs:
+                            logger.debug("Maximum concurrent jobs reached, skipping...")
+                            continue
+                    
+                    logger.info(f"Detected file: {hld_file.name}. Starting processing...")
+                    threading.Thread(
+                        target=self.processor.process_file, 
+                        args=(hld_file,),
+                        daemon=True
+                    ).start()
                 
-                # log statistics periodically
                 stats = self.processor.get_stats()
                 logger.info(f"Stats: {stats}")
                 
@@ -280,22 +258,18 @@ class FileWatcher:
                 time.sleep(self.config.watch_interval)
     
     def stop(self):
-        """Stop the watcher."""
         self.running = False
 
 def main():
-    """Main entry point."""
     try:
         logger.info("Starting JPET Reko Watcher program...")
         
-        # load and validate configuration
         config = Config()
         config.validate()
         
         logger.info(f"Program initialized successfully. Watching directory: {config.watch_dir}")
         logger.info(f"Analyzed files will be output to: {config.output_dir}")
         
-        # create and start watcher
         watcher = FileWatcher(config)
         watcher.watch_folder()
         
